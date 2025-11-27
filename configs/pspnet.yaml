@@ -1,0 +1,39 @@
+dataset:
+  train_dir: "./data/train"
+  val_dir: "./data/validation"
+  tumor_type: "mixed"
+  num_classes: 2
+  class_map:
+    0: 0
+    255: 1
+
+augmentations:
+  input_size: [512, 512]
+  horizontal_flip_p: 0.5
+  rotation_limit: 20
+  extra_rotations: 2
+
+optim:
+  epochs: 100
+  batch_size: 8
+  val_batch_size: 1
+  learning_rate: 1e-4
+  weight_decay: 1e-4
+  scheduler: "cosine"
+
+model:
+  name: "pspnet"
+  encoder: "resnet50"
+  pretrained: true
+
+logging:
+  experiment_name: "ultrasound_pspnet_resnet50"
+  log_dir: "./logs"
+  checkpoint_dir: "./checkpoints"
+  early_stopping_patience: 10
+
+loss:
+  dice_weight: 1.0
+  ce_weight: 1.0
+
+

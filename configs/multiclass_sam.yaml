@@ -1,0 +1,41 @@
+dataset:
+  train_dir: "./data/train"
+  val_dir: "./data/validation"
+  tumor_type: "mixed"  # 多類別會自動使用 benign 和 malignant
+  num_classes: 3  # 背景(0)、良性(1)、惡性(2)
+  mask_format: "grayscale"
+
+augmentations:
+  input_size: [512, 512]  # SAM 內部會 resize 到 1024x1024，這裡是訓練時的尺寸
+  horizontal_flip_p: 0.5
+  rotation_limit: 20
+  extra_rotations: 2
+
+optim:
+  epochs: 150  # SAM 需要更多輪次
+  batch_size: 4  # SAM 模型較大，降低 batch size
+  val_batch_size: 1
+  learning_rate: 3e-4  # SAM decoder 專用學習率（較高）
+  weight_decay: 1e-4
+  scheduler: "cosine"
+
+model:
+  name: "sam"
+  sam_checkpoint: "./checkpoints/sam/sam_vit_b_01ec64.pth"
+  sam_model_type: "vit_b"  # 使用 vit_b 版本（較小）
+  sam_freeze_image_encoder: true  # 凍結 encoder，只訓練 decoder
+
+logging:
+  experiment_name: "ultrasound_multiclass_sam_vit_b_improved"
+  log_dir: "./logs"
+  checkpoint_dir: "./checkpoints"
+  early_stopping_patience: 30  # SAM 需要更多耐心
+  early_stopping_delta: 0.001
+
+loss:
+  dice_weight: 1.0  # Dice loss 權重
+  ce_weight: 0.8  # Cross-entropy 權重（稍低，因為有 focal loss）
+  focal_weight: 0.5  # Focal loss 權重（多類別分割很重要）
+  focal_gamma: 2.0
+  label_smoothing: 0.1  # Label smoothing 提高泛化
+

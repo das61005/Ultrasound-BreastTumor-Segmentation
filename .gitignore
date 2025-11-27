@@ -1,0 +1,110 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# PyTorch
+*.pth
+*.pt
+*.ckpt
+
+# 大型預訓練模型權重 - 不要上傳！
+checkpoints/sam/
+checkpoints/*/best.pth
+checkpoints/*/latest.pth
+*.pth
+
+# 數據集 - 通常太大不適合 Git
+data/
+dataset/
+datasets/
+*.jpg
+*.jpeg
+*.png
+*.tif
+*.tiff
+*.bmp
+*.npy
+*.npz
+
+# 訓練日誌和輸出
+logs/
+runs/
+outputs/
+results/
+*.log
+events.out.tfevents.*
+
+# TensorBoard
+tensorboard_logs/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# 環境變量
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# 臨時文件
+*.tmp
+*.temp
+temp/
+tmp/
+
+# 大型文件
+*.zip
+*.tar.gz
+*.rar
+*.7z
+
+# 模型輸出
+predictions/
+inference_results/
+test_outputs/
+
+# 實驗記錄
+experiments/
+wandb/
+
+# 快取
+.cache/
+cache/
