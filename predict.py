@@ -1,7 +1,7 @@
 """
-模型預測和可視化腳本
-支持單張圖像預測和批量預測，生成帶有彩色遮罩的可視化結果
-計算並保存詳細的評估指標（IoU, Dice, F1, Precision, Recall）
+超音波腫瘤分割預測和評估腳本
+支持多種任務類型：multiclass, single_class, malignant_only, benign_only
+生成詳細的對比可視化和評估指標
 """
 from __future__ import annotations
 
@@ -12,171 +12,229 @@ import torch
 import torch.nn.functional as F
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
+import matplotlib
+matplotlib.use('Agg')  # 使用非交互式后端，確保可以在無GUI環境下保存圖片
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
+from matplotlib.gridspec import GridSpec
 from tqdm import tqdm
 import csv
 from sklearn.metrics import precision_score, recall_score, f1_score
+import os
 
 from ultrasound_seg import TrainingConfig, load_config
 from ultrasound_seg.models import build_model
 from ultrasound_seg.data.transforms import build_transforms
 
 
-class UltrasoundPredictor:
-    """超音波腫瘤分割預測器"""
+class UltrasoundEvaluator:
+    """超音波腫瘤分割評估器"""
     
-    def __init__(self, config_path: str, checkpoint_path: str, use_tta: bool = False):
+    def __init__(self, config_path: str, checkpoint_path: str, task_type: str):
         """
-        初始化預測器
+        初始化評估器
         
         Args:
             config_path: 配置文件路徑
             checkpoint_path: 模型權重路徑
-            use_tta: 是否使用 Test Time Augmentation
+            task_type: 任務類型 ('multiclass', 'single_class', 'malignant_only', 'benign_only')
         """
         self.cfg = load_config(config_path)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.use_tta = use_tta
+        self.task_type = task_type
+        self.checkpoint_path = checkpoint_path
+        
+        # 從 checkpoint 路徑提取實驗名稱
+        # 例如：checkpoints/ultrasound_multiclass_unet_resnet50/best.pth
+        # 提取：ultrasound_multiclass_unet_resnet50
+        checkpoint_path_obj = Path(checkpoint_path)
+        # 獲取父目錄名稱（通常是實驗名稱）
+        checkpoint_name = checkpoint_path_obj.parent.name
+        # 如果父目錄是 "checkpoints"，則取上一層目錄名
+        if checkpoint_name == "checkpoints":
+            checkpoint_name = checkpoint_path_obj.parent.parent.name if checkpoint_path_obj.parent.parent.name else checkpoint_path_obj.stem
+        # 如果還是空，使用文件名（不含擴展名）
+        if not checkpoint_name or checkpoint_name == "":
+            checkpoint_name = checkpoint_path_obj.stem
+        self.experiment_name = checkpoint_name
         
         # 載入模型
         self.model = build_model(self.cfg.model, self.cfg.dataset.num_classes)
-        self.model.load_state_dict(torch.load(checkpoint_path, map_location=self.device))
+        self.model.load_state_dict(torch.load(checkpoint_path, map_location=self.device, weights_only=True))
         self.model.to(self.device)
         self.model.eval()
-        
-        # 設置 TTA（簡化版本，不依賴外部文件）
-        self.use_tta = use_tta
         
         # 數據預處理
         self.transform = build_transforms(self.cfg.augmentations, is_train=False)
         
-        # 類別顏色映射 (BGR 格式，用於 OpenCV)
-        self.class_colors = {
-            0: (0, 0, 0),        # 背景 - 黑色（透明）
-            1: (0, 255, 0),      # 良性 - 綠色
-            2: (0, 0, 255),      # 惡性 - 紅色
-        }
+        # 任務特定設置
+        self._setup_task_config()
         
-        # 類別名稱
-        self.class_names = {
-            0: "Background",
-            1: "Benign",
-            2: "Malignant"
-        }
-        
-        print(f"✅ 模型已載入: {checkpoint_path}")
-        print(f"📱 設備: {self.device}")
-        print(f"🔄 TTA: {'啟用' if use_tta else '停用'}")
-        print(f"🎨 類別顏色: 良性=綠色, 惡性=紅色")
+        print(f"[OK] Model loaded: {checkpoint_path}")
+        print(f"[INFO] Device: {self.device}")
+        print(f"[INFO] Task type: {task_type}")
+        print(f"[INFO] Expected classes: {self.class_names}")
     
-    def predict_single_image(self, image_path: str) -> Tuple[np.ndarray, np.ndarray, Dict]:
+    def _setup_task_config(self):
+        """根據任務類型設置配置"""
+        if self.task_type == "multiclass":
+            self.class_names = {0: "Background", 1: "Benign", 2: "Malignant"}
+            self.class_colors = {0: (0, 0, 0), 1: (0, 255, 0), 2: (0, 0, 255)}  # BGR
+            self.eval_classes = [1, 2]  # 評估良性和惡性
+            
+        elif self.task_type == "single_class":
+            # 假設是二分類：背景 vs 腫瘤
+            self.class_names = {0: "Background", 1: "Tumor"}
+            self.class_colors = {0: (0, 0, 0), 1: (0, 255, 255)}  # BGR: 黃色表示腫瘤
+            self.eval_classes = [1]
+            
+        elif self.task_type == "malignant_only":
+            self.class_names = {0: "Background", 1: "Malignant"}
+            self.class_colors = {0: (0, 0, 0), 1: (0, 0, 255)}  # BGR: 紅色
+            self.eval_classes = [1]
+            
+        elif self.task_type == "benign_only":
+            self.class_names = {0: "Background", 1: "Benign"}
+            self.class_colors = {0: (0, 0, 0), 1: (0, 255, 0)}  # BGR: 綠色
+            self.eval_classes = [1]
+            
+        else:
+            raise ValueError(f"Unknown task type: {self.task_type}")
+    
+    def _load_test_data(self, test_dir: str) -> List[Tuple[str, str, str]]:
         """
-        預測單張圖像
+        載入測試數據
+        
+        Returns:
+            List of (image_path, benign_mask_path, malignant_mask_path)
+        """
+        test_path = Path(test_dir)
+        
+        # 檢查目錄結構
+        benign_img_dir = test_path / "benign_images"
+        benign_mask_dir = test_path / "benign_masks"
+        malignant_img_dir = test_path / "malignant_images"
+        malignant_mask_dir = test_path / "malignant_masks"
+        mixed_img_dir = test_path / "mixed_images"
+        mixed_mask_dir = test_path / "mixed_masks"
+        
+        data_pairs = []
+        
+        # 收集良性數據
+        if benign_img_dir.exists() and benign_mask_dir.exists():
+            for img_file in benign_img_dir.glob("*.png"):
+                mask_file = benign_mask_dir / img_file.name
+                if mask_file.exists():
+                    data_pairs.append((str(img_file), str(mask_file), None, "benign"))
+        
+        # 收集惡性數據
+        if malignant_img_dir.exists() and malignant_mask_dir.exists():
+            for img_file in malignant_img_dir.glob("*.png"):
+                mask_file = malignant_mask_dir / img_file.name
+                if mask_file.exists():
+                    data_pairs.append((str(img_file), None, str(mask_file), "malignant"))
+        
+        # 收集混合數據（如果存在）
+        if mixed_img_dir.exists() and mixed_mask_dir.exists():
+            for img_file in mixed_img_dir.glob("*.png"):
+                mask_file = mixed_mask_dir / img_file.name
+                if mask_file.exists():
+                    # 根據文件名判斷類型
+                    if "benign" in img_file.name.lower():
+                        data_pairs.append((str(img_file), str(mask_file), None, "benign"))
+                    elif "malignant" in img_file.name.lower():
+                        data_pairs.append((str(img_file), None, str(mask_file), "malignant"))
+        
+        print(f"[INFO] Found {len(data_pairs)} test samples")
+        return data_pairs
+    
+    def _prepare_gt_mask(self, benign_mask_path: Optional[str], malignant_mask_path: Optional[str], 
+                        image_shape: Tuple[int, int]) -> np.ndarray:
+        """
+        根據任務類型準備真實標籤遮罩
         
         Args:
-            image_path: 圖像路徑
+            benign_mask_path: 良性遮罩路徑
+            malignant_mask_path: 惡性遮罩路徑
+            image_shape: 圖像尺寸 (H, W)
             
         Returns:
-            original_image: 原始圖像 (RGB)
-            prediction: 預測遮罩 (H, W)
-            metrics: 預測統計信息
+            準備好的真實標籤遮罩
         """
+        gt_mask = np.zeros(image_shape, dtype=np.uint8)
+        
+        if self.task_type == "multiclass":
+            # 多類別：背景(0), 良性(1), 惡性(2)
+            if benign_mask_path and os.path.exists(benign_mask_path):
+                benign_mask = cv2.imread(benign_mask_path, cv2.IMREAD_GRAYSCALE)
+                if benign_mask is not None:
+                    benign_mask = cv2.resize(benign_mask, (image_shape[1], image_shape[0]))
+                    gt_mask[benign_mask > 127] = 1
+            
+            if malignant_mask_path and os.path.exists(malignant_mask_path):
+                malignant_mask = cv2.imread(malignant_mask_path, cv2.IMREAD_GRAYSCALE)
+                if malignant_mask is not None:
+                    malignant_mask = cv2.resize(malignant_mask, (image_shape[1], image_shape[0]))
+                    gt_mask[malignant_mask > 127] = 2
+                    
+        elif self.task_type == "single_class":
+            # 單類別：背景(0), 腫瘤(1) - 合併良性和惡性
+            if benign_mask_path and os.path.exists(benign_mask_path):
+                benign_mask = cv2.imread(benign_mask_path, cv2.IMREAD_GRAYSCALE)
+                if benign_mask is not None:
+                    benign_mask = cv2.resize(benign_mask, (image_shape[1], image_shape[0]))
+                    gt_mask[benign_mask > 127] = 1
+            
+            if malignant_mask_path and os.path.exists(malignant_mask_path):
+                malignant_mask = cv2.imread(malignant_mask_path, cv2.IMREAD_GRAYSCALE)
+                if malignant_mask is not None:
+                    malignant_mask = cv2.resize(malignant_mask, (image_shape[1], image_shape[0]))
+                    gt_mask[malignant_mask > 127] = 1
+                    
+        elif self.task_type == "malignant_only":
+            # 只有惡性：背景(0), 惡性(1)，良性變成背景
+            if malignant_mask_path and os.path.exists(malignant_mask_path):
+                malignant_mask = cv2.imread(malignant_mask_path, cv2.IMREAD_GRAYSCALE)
+                if malignant_mask is not None:
+                    malignant_mask = cv2.resize(malignant_mask, (image_shape[1], image_shape[0]))
+                    gt_mask[malignant_mask > 127] = 1
+                    
+        elif self.task_type == "benign_only":
+            # 只有良性：背景(0), 良性(1)，惡性變成背景
+            if benign_mask_path and os.path.exists(benign_mask_path):
+                benign_mask = cv2.imread(benign_mask_path, cv2.IMREAD_GRAYSCALE)
+                if benign_mask is not None:
+                    benign_mask = cv2.resize(benign_mask, (image_shape[1], image_shape[0]))
+                    gt_mask[benign_mask > 127] = 1
+        
+        return gt_mask
+    
+    def predict_single_image(self, image_path: str) -> np.ndarray:
+        """預測單張圖像"""
         # 載入圖像
         image = cv2.imread(image_path)
         if image is None:
-            raise ValueError(f"無法載入圖像: {image_path}")
+            raise ValueError(f"Cannot load image: {image_path}")
         
         original_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        original_size = original_image.shape[:2]
         
         # 預測
-        if self.use_tta:
-            prediction_prob = self._predict_with_tta(original_image)
-        else:
-            # 標準預測
-            augmented = self.transform(image=original_image)
-            input_tensor = augmented['image'].unsqueeze(0).to(self.device)
-            
-            with torch.no_grad():
-                output = self.model(input_tensor)
-                prediction_prob = F.softmax(output, dim=1)
+        augmented = self.transform(image=original_image)
+        input_tensor = augmented['image'].unsqueeze(0).to(self.device).float()
+        
+        with torch.no_grad():
+            output = self.model(input_tensor)
+            if isinstance(output, tuple):  # PSPNet 返回 (main_output, aux_output)
+                output = output[0]
+            prediction_prob = F.softmax(output, dim=1)
         
         # 轉換為類別預測
         prediction = torch.argmax(prediction_prob, dim=1).squeeze().cpu().numpy()
         
-        # 計算統計信息
-        metrics = self._calculate_metrics(prediction, original_size)
-        
-        return original_image, prediction, metrics
+        return prediction
     
-    def _calculate_metrics(self, prediction: np.ndarray, original_size: Tuple[int, int]) -> Dict:
-        """計算預測統計信息"""
-        total_pixels = prediction.size
-        
-        metrics = {
-            "image_size": original_size,
-            "total_pixels": total_pixels,
-            "class_pixels": {},
-            "class_percentages": {},
-        }
-        
-        for class_id in range(self.cfg.dataset.num_classes):
-            pixels = np.sum(prediction == class_id)
-            percentage = (pixels / total_pixels) * 100
-            
-            metrics["class_pixels"][class_id] = int(pixels)
-            metrics["class_percentages"][class_id] = percentage
-        
-        return metrics
-    
-    def _predict_with_tta(self, image: np.ndarray) -> torch.Tensor:
-        """簡化的 TTA 預測"""
-        predictions = []
-        
-        # TTA 變換列表
-        transforms = [
-            lambda x: x,  # 原始
-            lambda x: np.fliplr(x),  # 水平翻轉
-            lambda x: np.flipud(x),  # 垂直翻轉
-        ]
-        
-        inverse_transforms = [
-            lambda x: x,
-            lambda x: torch.flip(x, dims=[3]),  # 水平翻轉逆變換
-            lambda x: torch.flip(x, dims=[2]),  # 垂直翻轉逆變換
-        ]
-        
-        for transform, inverse_transform in zip(transforms, inverse_transforms):
-            # 應用變換
-            transformed_image = transform(image)
-            
-            # 預測
-            augmented = self.transform(image=transformed_image)
-            input_tensor = augmented['image'].unsqueeze(0).to(self.device)
-            
-            with torch.no_grad():
-                output = self.model(input_tensor)
-                prob = F.softmax(output, dim=1)
-                
-                # 應用逆變換
-                prob_inverse = inverse_transform(prob)
-                predictions.append(prob_inverse)
-        
-        # 平均所有預測
-        return torch.stack(predictions).mean(dim=0)
-    
-    def calculate_metrics_with_gt(self, prediction: np.ndarray, ground_truth: np.ndarray) -> Dict:
-        """
-        計算與真實標籤的評估指標
-        
-        Args:
-            prediction: 預測結果 (H, W)
-            ground_truth: 真實標籤 (H, W)
-            
-        Returns:
-            包含各種評估指標的字典
-        """
+    def calculate_metrics(self, prediction: np.ndarray, ground_truth: np.ndarray) -> Dict:
+        """計算評估指標"""
         # 確保尺寸匹配
         if prediction.shape != ground_truth.shape:
             prediction = cv2.resize(
@@ -189,14 +247,13 @@ class UltrasoundPredictor:
         pred_flat = prediction.flatten()
         gt_flat = ground_truth.flatten()
         
-        # 計算各類別的指標
         metrics = {}
         
-        # 整體指標
+        # 整體準確率
         metrics['overall_accuracy'] = np.mean(pred_flat == gt_flat)
         
         # 各類別指標
-        for class_id in range(self.cfg.dataset.num_classes):
+        for class_id in self.eval_classes:
             class_name = self.class_names[class_id].lower()
             
             # 二分類指標（當前類別 vs 其他）
@@ -225,403 +282,511 @@ class UltrasoundPredictor:
                 metrics[f'{class_name}_precision'] = precision
                 metrics[f'{class_name}_recall'] = recall
                 metrics[f'{class_name}_f1'] = f1
-        
-        # 平均指標（排除背景）
-        if self.cfg.dataset.num_classes > 2:
-            tumor_classes = [self.class_names[i].lower() for i in range(1, self.cfg.dataset.num_classes)]
-            
-            metrics['mean_tumor_iou'] = np.mean([metrics[f'{cls}_iou'] for cls in tumor_classes])
-            metrics['mean_tumor_dice'] = np.mean([metrics[f'{cls}_dice'] for cls in tumor_classes])
-            metrics['mean_tumor_precision'] = np.mean([metrics[f'{cls}_precision'] for cls in tumor_classes])
-            metrics['mean_tumor_recall'] = np.mean([metrics[f'{cls}_recall'] for cls in tumor_classes])
-            metrics['mean_tumor_f1'] = np.mean([metrics[f'{cls}_f1'] for cls in tumor_classes])
+            else:
+                # 如果該類別不存在，設為 NaN 或 0
+                metrics[f'{class_name}_iou'] = 0.0
+                metrics[f'{class_name}_dice'] = 0.0
+                metrics[f'{class_name}_precision'] = 0.0
+                metrics[f'{class_name}_recall'] = 0.0
+                metrics[f'{class_name}_f1'] = 0.0
         
         return metrics
     
-    def create_overlay_visualization(self, 
-                                   original_image: np.ndarray, 
-                                   prediction: np.ndarray,
-                                   alpha: float = 0.4,
-                                   show_legend: bool = True) -> np.ndarray:
+    def create_comparison_visualization(self, original_image: np.ndarray, prediction: np.ndarray, 
+                                     ground_truth: np.ndarray, metrics: Dict, 
+                                     filename: str, save_path: str, tumor_type: str):
         """
-        創建遮罩覆蓋可視化
+        創建對比可視化：原圖、預測、GT、重疊圖，包含 GT 和 Prediction 的重疊對比
+        """
+        # 使用 GridSpec 來控制布局，增加圖片間距和右側空間用於顯示指標
+        fig = plt.figure(figsize=(22, 13))
+        gs = GridSpec(2, 4, figure=fig, width_ratios=[1, 1, 1, 0.6], 
+                     height_ratios=[1, 1], hspace=0.4, wspace=0.4, 
+                     left=0.05, right=0.92, top=0.95, bottom=0.05)
         
-        Args:
-            original_image: 原始圖像 (RGB)
-            prediction: 預測遮罩
-            alpha: 遮罩透明度 (0-1)
-            show_legend: 是否顯示圖例
-            
-        Returns:
-            overlay_image: 覆蓋後的圖像
-        """
+        # 創建子圖
+        axes = [
+            [fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1]), fig.add_subplot(gs[0, 2])],
+            [fig.add_subplot(gs[1, 0]), fig.add_subplot(gs[1, 1]), fig.add_subplot(gs[1, 2])]
+        ]
+        metrics_ax = fig.add_subplot(gs[:, 3])  # 右側用於顯示指標
+        
+        # 原始圖像
+        axes[0][0].imshow(original_image)
+        axes[0][0].set_title("Original Image", fontsize=14)
+        axes[0][0].axis('off')
+        
+        # 預測結果
+        pred_colored = self._create_colored_mask(prediction)
+        axes[0][1].imshow(pred_colored)
+        axes[0][1].set_title("Prediction", fontsize=14)
+        axes[0][1].axis('off')
+        
+        # 真實標籤
+        gt_colored = self._create_colored_mask(ground_truth)
+        axes[0][2].imshow(gt_colored)
+        axes[0][2].set_title("Ground Truth", fontsize=14)
+        axes[0][2].axis('off')
+        
+        # 預測重疊
+        pred_overlay = self._create_overlay(original_image, prediction, alpha=0.4)
+        axes[1][0].imshow(pred_overlay)
+        axes[1][0].set_title("Prediction Overlay", fontsize=14)
+        axes[1][0].axis('off')
+        
+        # GT 重疊
+        gt_overlay = self._create_overlay(original_image, ground_truth, alpha=0.4)
+        axes[1][1].imshow(gt_overlay)
+        axes[1][1].set_title("Ground Truth Overlay", fontsize=14)
+        axes[1][1].axis('off')
+        
+        # GT 和 Prediction 重疊對比（不同顏色）
+        overlap_comparison = self._create_overlap_comparison(original_image, prediction, ground_truth)
+        axes[1][2].imshow(overlap_comparison)
+        axes[1][2].set_title("GT vs Prediction Overlap", fontsize=14)
+        axes[1][2].axis('off')
+        
+        # 在右側顯示指標文本（不遮挡圖片）
+        metrics_ax.axis('off')
+        metrics_text = f"File: {filename}\n"
+        metrics_text += f"Type: {tumor_type.capitalize()}\n"
+        metrics_text += "-" * 30 + "\n\n"
+        
+        # 根據腫瘤類型只顯示相關指標
+        if tumor_type == 'benign':
+            if 'benign_iou' in metrics:
+                metrics_text += "Benign Metrics:\n"
+                metrics_text += f"IoU:       {metrics['benign_iou']:.4f}\n"
+                metrics_text += f"Dice:      {metrics['benign_dice']:.4f}\n"
+                metrics_text += f"Precision: {metrics['benign_precision']:.4f}\n"
+                metrics_text += f"Recall:    {metrics['benign_recall']:.4f}\n"
+                metrics_text += f"F1:        {metrics['benign_f1']:.4f}\n"
+        elif tumor_type == 'malignant':
+            if 'malignant_iou' in metrics:
+                metrics_text += "Malignant Metrics:\n"
+                metrics_text += f"IoU:       {metrics['malignant_iou']:.4f}\n"
+                metrics_text += f"Dice:      {metrics['malignant_dice']:.4f}\n"
+                metrics_text += f"Precision: {metrics['malignant_precision']:.4f}\n"
+                metrics_text += f"Recall:    {metrics['malignant_recall']:.4f}\n"
+                metrics_text += f"F1:        {metrics['malignant_f1']:.4f}\n"
+        
+        metrics_text += "\n" + "-" * 30 + "\n"
+        metrics_text += f"Overall Accuracy:\n{metrics['overall_accuracy']:.4f}"
+        
+        # 在右側軸上顯示文本
+        metrics_ax.text(0.1, 0.95, metrics_text, transform=metrics_ax.transAxes,
+                       fontsize=11, fontfamily='monospace', verticalalignment='top',
+                       bbox=dict(boxstyle="round,pad=0.5", facecolor="lightgray", alpha=0.9))
+        
+        # 添加圖例
+        legend_elements = []
+        for class_id, color in self.class_colors.items():
+            if class_id == 0:
+                continue
+            color_rgb = np.array(color[::-1]) / 255.0  # BGR->RGB, 歸一化
+            legend_elements.append(
+                patches.Patch(color=color_rgb, label=self.class_names[class_id])
+            )
+        
+        if legend_elements:
+            axes[0][1].legend(handles=legend_elements, loc='upper right')
+            # 重疊對比圖的圖例 (RGB normalized)
+            axes[1][2].legend(handles=[
+                patches.Patch(color=(0, 1, 0), label='GT Only'),
+                patches.Patch(color=(1, 0, 0), label='Prediction Only'),
+                patches.Patch(color=(1, 1, 0), label='Overlap')
+            ], loc='upper right')
+        
+        plt.suptitle(f"Evaluation Results: {filename}", fontsize=16, y=0.99)
+        plt.tight_layout(rect=[0, 0, 0.92, 0.95])  # 右側留空間給指標，上留空間給標題
+        
+        # 保存
+        try:
+            # 確保目錄存在
+            Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+            plt.savefig(save_path, dpi=150, bbox_inches='tight', facecolor='white', format='png')
+            plt.close('all')  # 關閉所有圖形以釋放內存
+        except Exception as e:
+            plt.close('all')
+            raise RuntimeError(f"Failed to save figure to {save_path}: {e}")
+    
+    def _create_overlap_comparison(self, image: np.ndarray, prediction: np.ndarray, ground_truth: np.ndarray) -> np.ndarray:
+        """創建 GT 和 Prediction 的重疊對比圖（不同顏色顯示）"""
         # 確保尺寸匹配
-        if prediction.shape != original_image.shape[:2]:
+        if prediction.shape != image.shape[:2]:
             prediction = cv2.resize(
                 prediction.astype(np.uint8), 
-                (original_image.shape[1], original_image.shape[0]), 
+                (image.shape[1], image.shape[0]), 
+                interpolation=cv2.INTER_NEAREST
+            )
+        if ground_truth.shape != image.shape[:2]:
+            ground_truth = cv2.resize(
+                ground_truth.astype(np.uint8), 
+                (image.shape[1], image.shape[0]), 
+                interpolation=cv2.INTER_NEAREST
+            )
+        
+        # 創建重疊圖像：GT用綠色，Prediction用紅色，重疊用黃色
+        overlap = image.copy().astype(np.float32)
+        
+        # 只考慮腫瘤區域（忽略背景）
+        gt_tumor = (ground_truth > 0).astype(np.uint8)
+        pred_tumor = (prediction > 0).astype(np.uint8)
+        
+        # GT Only (綠色) - 只在 GT 有但 Prediction 沒有的地方
+        gt_only = np.logical_and(gt_tumor == 1, pred_tumor == 0)
+        if gt_only.any():
+            overlap[gt_only] = overlap[gt_only] * 0.5 + np.array([0, 255, 0], dtype=np.float32) * 0.5
+        
+        # Prediction Only (紅色) - 只在 Prediction 有但 GT 沒有的地方
+        pred_only = np.logical_and(pred_tumor == 1, gt_tumor == 0)
+        if pred_only.any():
+            overlap[pred_only] = overlap[pred_only] * 0.5 + np.array([255, 0, 0], dtype=np.float32) * 0.5
+        
+        # Overlap (黃色) - 兩者都有
+        both = np.logical_and(gt_tumor == 1, pred_tumor == 1)
+        if both.any():
+            overlap[both] = overlap[both] * 0.5 + np.array([255, 255, 0], dtype=np.float32) * 0.5
+        
+        return overlap.astype(np.uint8)
+    
+    def _create_colored_mask(self, mask: np.ndarray) -> np.ndarray:
+        """創建彩色遮罩"""
+        colored_mask = np.zeros((*mask.shape, 3), dtype=np.uint8)
+        
+        for class_id, color in self.class_colors.items():
+            colored_mask[mask == class_id] = color[::-1]  # BGR->RGB
+        
+        return colored_mask
+    
+    def _create_overlay(self, image: np.ndarray, mask: np.ndarray, alpha: float = 0.4) -> np.ndarray:
+        """創建遮罩覆蓋圖像"""
+        # 確保尺寸匹配
+        if mask.shape != image.shape[:2]:
+            mask = cv2.resize(
+                mask.astype(np.uint8), 
+                (image.shape[1], image.shape[0]), 
                 interpolation=cv2.INTER_NEAREST
             )
         
         # 創建彩色遮罩
-        colored_mask = np.zeros_like(original_image)
-        
-        for class_id, color in self.class_colors.items():
-            if class_id == 0:  # 跳過背景
-                continue
-            mask = (prediction == class_id)
-            colored_mask[mask] = color[::-1]  # BGR -> RGB
+        colored_mask = self._create_colored_mask(mask)
         
         # 創建覆蓋圖像
-        overlay = original_image.copy()
+        overlay = image.copy()
         
         # 只在有預測的地方應用遮罩
-        mask_area = prediction > 0
+        mask_area = mask > 0
         overlay[mask_area] = (
-            (1 - alpha) * original_image[mask_area] + 
+            (1 - alpha) * image[mask_area] + 
             alpha * colored_mask[mask_area]
         ).astype(np.uint8)
         
         return overlay
     
-    def create_detailed_visualization(self, 
-                                    original_image: np.ndarray,
-                                    prediction: np.ndarray,
-                                    metrics: Dict,
-                                    save_path: Optional[str] = None) -> np.ndarray:
-        """
-        創建詳細的可視化結果（包含統計信息）
+    def evaluate_all(self, test_dir: str, output_dir: str):
+        """評估所有測試數據"""
+        # 根據 checkpoint 名稱創建輸出目錄結構
+        base_output_path = Path("results")
+        experiment_output_path = base_output_path / self.experiment_name
+        images_output_path = experiment_output_path / "predict_images"
+        csv_output_path = experiment_output_path / "predict_csv"
         
-        Args:
-            original_image: 原始圖像
-            prediction: 預測遮罩
-            metrics: 預測統計
-            save_path: 保存路徑（可選）
-            
-        Returns:
-            完整的可視化圖像
-        """
-        # 創建子圖
-        fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+        # 創建所有必要的目錄
+        images_output_path.mkdir(parents=True, exist_ok=True)
+        csv_output_path.mkdir(parents=True, exist_ok=True)
         
-        # 原始圖像
-        axes[0].imshow(original_image)
-        axes[0].set_title("Original Image", fontsize=14)
-        axes[0].axis('off')
+        print(f"[INFO] Output directory: {experiment_output_path}")
+        print(f"[INFO] Images will be saved to: {images_output_path}")
+        print(f"[INFO] CSV files will be saved to: {csv_output_path}")
         
-        # 預測遮罩
-        axes[1].imshow(prediction, cmap='tab10', vmin=0, vmax=self.cfg.dataset.num_classes-1)
-        axes[1].set_title("Prediction Mask", fontsize=14)
-        axes[1].axis('off')
+        # 載入測試數據
+        test_data = self._load_test_data(test_dir)
         
-        # 覆蓋圖像
-        overlay = self.create_overlay_visualization(original_image, prediction)
-        axes[2].imshow(overlay)
-        axes[2].set_title("Overlay (α=0.4)", fontsize=14)
-        axes[2].axis('off')
-        
-        # 添加圖例和統計信息
-        legend_elements = []
-        stats_text = []
-        
-        for class_id in range(self.cfg.dataset.num_classes):
-            if class_id == 0:
-                continue  # 跳過背景
-            
-            color = np.array(self.class_colors[class_id][::-1]) / 255.0  # BGR->RGB, 歸一化
-            name = self.class_names[class_id]
-            percentage = metrics["class_percentages"][class_id]
-            pixels = metrics["class_pixels"][class_id]
-            
-            # 圖例
-            legend_elements.append(
-                patches.Patch(color=color, label=f"{name} ({percentage:.1f}%)")
-            )
-            
-            # 統計文本
-            stats_text.append(f"{name}: {pixels:,} pixels ({percentage:.1f}%)")
-        
-        # 添加圖例到最後一個子圖
-        axes[2].legend(handles=legend_elements, loc='upper right', bbox_to_anchor=(1, 1))
-        
-        # 添加總體統計
-        total_tumor_pixels = sum(metrics["class_pixels"][i] for i in range(1, self.cfg.dataset.num_classes))
-        total_tumor_percentage = sum(metrics["class_percentages"][i] for i in range(1, self.cfg.dataset.num_classes))
-        
-        fig.suptitle(
-            f"Ultrasound Tumor Segmentation Results\n"
-            f"Image Size: {metrics['image_size'][1]}×{metrics['image_size'][0]} | "
-            f"Total Tumor: {total_tumor_pixels:,} pixels ({total_tumor_percentage:.1f}%)",
-            fontsize=16, y=0.95
-        )
-        
-        plt.tight_layout()
-        
-        if save_path:
-            plt.savefig(save_path, dpi=300, bbox_inches='tight')
-            print(f"💾 可視化結果已保存: {save_path}")
-        
-        # 轉換為 numpy 數組
-        fig.canvas.draw()
-        result_image = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8)
-        result_image = result_image.reshape(fig.canvas.get_width_height()[::-1] + (3,))
-        
-        plt.close(fig)
-        return result_image
-    
-    def predict_batch(self, 
-                     input_dir: str, 
-                     output_dir: str, 
-                     gt_dir: str = None,
-                     image_extensions: List[str] = ['.jpg', '.jpeg', '.png', '.tif', '.bmp']):
-        """
-        批量預測
-        
-        Args:
-            input_dir: 輸入圖像目錄
-            output_dir: 輸出目錄
-            gt_dir: 真實標籤目錄（可選，用於計算評估指標）
-            image_extensions: 支持的圖像格式
-        """
-        input_path = Path(input_dir)
-        output_path = Path(output_dir)
-        output_path.mkdir(parents=True, exist_ok=True)
-        
-        # 創建子目錄
-        (output_path / "overlays").mkdir(exist_ok=True)
-        (output_path / "masks").mkdir(exist_ok=True)
-        (output_path / "detailed").mkdir(exist_ok=True)
-        
-        # 找到所有圖像文件
-        image_files = []
-        for ext in image_extensions:
-            image_files.extend(input_path.glob(f"*{ext}"))
-            image_files.extend(input_path.glob(f"*{ext.upper()}"))
-        
-        if not image_files:
-            print(f"❌ 在 {input_dir} 中找不到圖像文件")
+        if not test_data:
+            print("[ERROR] No test data found!")
             return
         
-        print(f"🔍 找到 {len(image_files)} 張圖像")
+        # 評估每張圖像
+        all_metrics = []
+        saved_images_count = 0
         
-        # 批量處理
-        results_summary = []
-        evaluation_metrics = []
-        
-        for image_file in tqdm(image_files, desc="預測中"):
+        for img_path, benign_mask_path, malignant_mask_path, tumor_type in tqdm(test_data, desc="Evaluating"):
             try:
+                # 載入圖像
+                image = cv2.imread(img_path)
+                original_image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+                
                 # 預測
-                original_image, prediction, metrics = self.predict_single_image(str(image_file))
+                prediction = self.predict_single_image(img_path)
                 
-                # 文件名（不含擴展名）
-                base_name = image_file.stem
+                # 準備真實標籤
+                gt_mask = self._prepare_gt_mask(benign_mask_path, malignant_mask_path, original_image.shape[:2])
                 
-                # 保存覆蓋圖像
-                overlay = self.create_overlay_visualization(original_image, prediction)
-                overlay_bgr = cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR)
-                cv2.imwrite(str(output_path / "overlays" / f"{base_name}_overlay.png"), overlay_bgr)
+                # 計算指標
+                metrics = self.calculate_metrics(prediction, gt_mask)
                 
-                # 保存預測遮罩
-                mask_colored = np.zeros((*prediction.shape, 3), dtype=np.uint8)
-                for class_id, color in self.class_colors.items():
-                    mask_colored[prediction == class_id] = color[::-1]  # BGR->RGB
+                # 添加文件信息
+                filename = Path(img_path).name
+                metrics['filename'] = filename
+                metrics['tumor_type'] = tumor_type
+                all_metrics.append(metrics)
                 
-                cv2.imwrite(str(output_path / "masks" / f"{base_name}_mask.png"), 
-                           cv2.cvtColor(mask_colored, cv2.COLOR_RGB2BGR))
-                
-                # 保存詳細可視化
-                detailed_path = output_path / "detailed" / f"{base_name}_detailed.png"
-                self.create_detailed_visualization(original_image, prediction, metrics, str(detailed_path))
-                
-                # 記錄基本結果
-                result_entry = {
-                    "filename": image_file.name,
-                    "benign_percentage": metrics["class_percentages"].get(1, 0),
-                    "malignant_percentage": metrics["class_percentages"].get(2, 0),
-                    "total_tumor_percentage": sum(metrics["class_percentages"][i] for i in range(1, self.cfg.dataset.num_classes))
-                }
-                
-                # 如果有真實標籤，計算評估指標
-                if gt_dir:
-                    gt_path = Path(gt_dir)
-                    # 嘗試找到對應的真實標籤文件
-                    possible_gt_files = [
-                        gt_path / f"{base_name}.png",
-                        gt_path / f"{base_name}.jpg", 
-                        gt_path / f"{base_name}.tif",
-                        gt_path / f"{base_name}_mask.png",
-                        gt_path / f"{base_name}_gt.png"
-                    ]
-                    
-                    gt_file = None
-                    for possible_file in possible_gt_files:
-                        if possible_file.exists():
-                            gt_file = possible_file
-                            break
-                    
-                    if gt_file:
-                        # 載入真實標籤
-                        gt_mask = cv2.imread(str(gt_file), cv2.IMREAD_GRAYSCALE)
-                        if gt_mask is not None:
-                            # 如果是多類別標籤，需要轉換
-                            if self.cfg.dataset.num_classes == 3:
-                                # 假設 gt_mask 中 0=背景, 255=腫瘤，需要根據目錄區分良性/惡性
-                                # 這裡簡化處理，可以根據實際情況調整
-                                gt_multiclass = np.zeros_like(gt_mask)
-                                gt_multiclass[gt_mask == 255] = 1  # 假設都是良性，實際使用時需要調整
-                            else:
-                                gt_multiclass = gt_mask
-                            
-                            # 計算評估指標
-                            eval_metrics = self.calculate_metrics_with_gt(prediction, gt_multiclass)
-                            eval_entry = {"filename": image_file.name, **eval_metrics}
-                            evaluation_metrics.append(eval_entry)
-                            
-                            # 添加到結果摘要
-                            result_entry.update(eval_metrics)
-                
-                results_summary.append(result_entry)
+                # 創建可視化（保存到 predict_images 文件夾）
+                viz_path = images_output_path / f"{Path(filename).stem}_comparison.png"
+                try:
+                    self.create_comparison_visualization(
+                        original_image, prediction, gt_mask, metrics, filename, str(viz_path), tumor_type
+                    )
+                    # 確認圖片已保存
+                    if viz_path.exists():
+                        saved_images_count += 1
+                        if len(all_metrics) % 10 == 0:  # 每10張打印一次進度
+                            print(f"[INFO] Saved {saved_images_count}/{len(all_metrics)} images so far...")
+                    else:
+                        print(f"[WARNING] Image was not saved: {viz_path}")
+                except Exception as img_error:
+                    print(f"[ERROR] Failed to save image {viz_path}: {img_error}")
+                    import traceback
+                    traceback.print_exc()
                 
             except Exception as e:
-                print(f"❌ 處理 {image_file.name} 時出錯: {e}")
+                print(f"[ERROR] Failed to process {img_path}: {e}")
+                import traceback
+                traceback.print_exc()
         
-        # 保存結果摘要
-        self._save_results_summary(results_summary, output_path / "results_summary.csv")
+        # 保存詳細結果（保存到 predict_csv 文件夾）
+        self._save_detailed_results(all_metrics, csv_output_path / "detailed_results.csv")
         
-        # 如果有評估指標，保存詳細評估結果和平均值
-        if evaluation_metrics:
-            self._save_evaluation_metrics(evaluation_metrics, output_path / "evaluation_metrics.csv")
-            self._save_average_metrics(evaluation_metrics, output_path / "average_metrics.csv")
+        # 保存平均結果（保存到 predict_csv 文件夾）
+        self._save_average_results(all_metrics, csv_output_path / "average_results.csv")
         
-        print(f"✅ 批量預測完成！結果保存在: {output_path}")
+        print(f"\n[SUCCESS] Evaluation completed!")
+        print(f"[SUCCESS] Processed {len(all_metrics)} images")
+        print(f"[SUCCESS] Saved {saved_images_count} comparison images")
+        print(f"[SUCCESS] Results saved to: {experiment_output_path}")
+        print(f"[SUCCESS] Images: {images_output_path}")
+        print(f"[SUCCESS] CSV files: {csv_output_path}")
     
-    def _save_results_summary(self, results: List[Dict], save_path: Path):
-        """保存結果摘要到 CSV"""
-        with open(save_path, 'w', newline='', encoding='utf-8') as f:
-            if results:
-                writer = csv.DictWriter(f, fieldnames=results[0].keys())
-                writer.writeheader()
-                writer.writerows(results)
-        
-        print(f"📊 結果摘要已保存: {save_path}")
-    
-    def _save_evaluation_metrics(self, metrics: List[Dict], save_path: Path):
-        """保存詳細評估指標到 CSV"""
-        with open(save_path, 'w', newline='', encoding='utf-8') as f:
-            if metrics:
-                writer = csv.DictWriter(f, fieldnames=metrics[0].keys())
-                writer.writeheader()
-                writer.writerows(metrics)
-        
-        print(f"📊 評估指標已保存: {save_path}")
-    
-    def _save_average_metrics(self, metrics: List[Dict], save_path: Path):
-        """計算並保存平均評估指標"""
-        if not metrics:
+    def _save_detailed_results(self, metrics_list: List[Dict], save_path: Path):
+        """保存詳細結果到 CSV - 根據腫瘤類型只顯示相關指標"""
+        if not metrics_list:
             return
         
-        # 計算平均值（排除 filename 欄位）
-        numeric_keys = [k for k in metrics[0].keys() if k != 'filename' and isinstance(metrics[0][k], (int, float))]
+        # 先收集所有可能的字段名（從所有樣本中）
+        all_possible_fields = set()
+        for metrics in metrics_list:
+            all_possible_fields.update(metrics.keys())
         
-        averages = {}
-        for key in numeric_keys:
-            values = [m[key] for m in metrics if isinstance(m[key], (int, float))]
-            if values:
-                averages[key] = np.mean(values)
+        # 確定需要保留的指標字段（benign 和 malignant）
+        benign_fields = sorted([k for k in all_possible_fields if k.startswith('benign_')])
+        malignant_fields = sorted([k for k in all_possible_fields if k.startswith('malignant_')])
         
-        # 保存平均值
+        # 根據 tumor_type 過濾指標
+        filtered_metrics = []
+        
+        for metrics in metrics_list:
+            tumor_type = metrics.get('tumor_type', 'unknown')
+            filtered_entry = {
+                'filename': metrics.get('filename', ''),
+                'tumor_type': tumor_type,
+                'overall_accuracy': metrics.get('overall_accuracy', 0.0)
+            }
+            
+            # 根據腫瘤類型添加相關指標
+            if tumor_type == 'benign':
+                # benign 樣本：只有 benign 指標，malignant 字段留空
+                for key in benign_fields:
+                    filtered_entry[key] = metrics.get(key, 0.0)
+                for key in malignant_fields:
+                    filtered_entry[key] = ''  # 留空，不顯示
+            elif tumor_type == 'malignant':
+                # malignant 樣本：只有 malignant 指標，benign 字段留空
+                for key in benign_fields:
+                    filtered_entry[key] = ''  # 留空，不顯示
+                for key in malignant_fields:
+                    filtered_entry[key] = metrics.get(key, 0.0)
+            else:
+                # 如果是其他類型，保留所有指標
+                for key in benign_fields + malignant_fields:
+                    filtered_entry[key] = metrics.get(key, 0.0)
+            
+            filtered_metrics.append(filtered_entry)
+        
+        # 構建完整的 fieldnames 列表（保持順序）
+        fieldnames = ['filename', 'tumor_type', 'overall_accuracy']
+        fieldnames.extend(benign_fields)
+        fieldnames.extend(malignant_fields)
+        
         with open(save_path, 'w', newline='', encoding='utf-8') as f:
-            writer = csv.DictWriter(f, fieldnames=['metric', 'average_value'])
+            writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction='ignore')
             writer.writeheader()
-            for metric, value in averages.items():
-                writer.writerow({'metric': metric, 'average_value': value})
+            writer.writerows(filtered_metrics)
         
-        print(f"📊 平均指標已保存: {save_path}")
+        print(f"[INFO] Detailed results saved: {save_path}")
+    
+    def _print_average_results(self, results: Dict):
+        """在終端詳細打印所有平均指標"""
+        print("\n" + "="*70)
+        print("AVERAGE RESULTS - 平均評估結果")
+        print("="*70)
         
-        # 打印關鍵指標
-        print(f"\n📈 平均評估指標:")
-        key_metrics = ['overall_accuracy', 'mean_tumor_iou', 'mean_tumor_dice', 'mean_tumor_f1']
-        for metric in key_metrics:
-            if metric in averages:
-                print(f"   {metric}: {averages[metric]:.4f}")
+        # Overall 指標
+        print("\n[OVERALL - 整體平均]")
+        print("-" * 70)
+        if 'overall_overall_accuracy' in results:
+            print(f"  Overall Accuracy:        {results['overall_overall_accuracy']:.4f}")
         
-        # 各類別指標
-        for class_id in range(1, self.cfg.dataset.num_classes):
-            class_name = self.class_names[class_id].lower()
-            class_metrics = [f'{class_name}_iou', f'{class_name}_dice', f'{class_name}_f1']
-            print(f"\n   {self.class_names[class_id]} 指標:")
-            for metric in class_metrics:
-                if metric in averages:
-                    print(f"     {metric}: {averages[metric]:.4f}")
+        # Overall Benign 指標
+        benign_overall_keys = [k for k in results.keys() if k.startswith('overall_benign_')]
+        if benign_overall_keys:
+            print(f"\n  Benign Metrics (Overall):")
+            for key in sorted(benign_overall_keys):
+                metric_name = key.replace('overall_benign_', '').upper()
+                print(f"    {metric_name:20s}: {results[key]:.4f}")
+        
+        # Overall Malignant 指標
+        malignant_overall_keys = [k for k in results.keys() if k.startswith('overall_malignant_')]
+        if malignant_overall_keys:
+            print(f"\n  Malignant Metrics (Overall):")
+            for key in sorted(malignant_overall_keys):
+                metric_name = key.replace('overall_malignant_', '').upper()
+                print(f"    {metric_name:20s}: {results[key]:.4f}")
+        
+        # Benign Only 指標
+        benign_only_keys = [k for k in results.keys() if k.startswith('benign_only_')]
+        if benign_only_keys:
+            print(f"\n[BENIGN ONLY - 僅良性樣本]")
+            print("-" * 70)
+            for key in sorted(benign_only_keys):
+                if key == 'benign_only_overall_accuracy':
+                    print(f"  Overall Accuracy:        {results[key]:.4f}")
+                else:
+                    metric_name = key.replace('benign_only_benign_', '').upper()
+                    if 'benign_' in metric_name:
+                        metric_name = metric_name.replace('BENIGN_', '')
+                    print(f"  {metric_name:20s}: {results[key]:.4f}")
+        
+        # Malignant Only 指標
+        malignant_only_keys = [k for k in results.keys() if k.startswith('malignant_only_')]
+        if malignant_only_keys:
+            print(f"\n[MALIGNANT ONLY - 僅惡性樣本]")
+            print("-" * 70)
+            for key in sorted(malignant_only_keys):
+                if key == 'malignant_only_overall_accuracy':
+                    print(f"  Overall Accuracy:        {results[key]:.4f}")
+                else:
+                    metric_name = key.replace('malignant_only_malignant_', '').upper()
+                    if 'malignant_' in metric_name:
+                        metric_name = metric_name.replace('MALIGNANT_', '')
+                    print(f"  {metric_name:20s}: {results[key]:.4f}")
+        
+        # 重點指標總結
+        print("\n" + "="*70)
+        print("KEY METRICS SUMMARY - 重點指標總結")
+        print("="*70)
+        
+        if 'benign_only_benign_iou' in results:
+            print(f"  Benign IoU:    {results['benign_only_benign_iou']:.4f}")
+        if 'benign_only_benign_dice' in results:
+            print(f"  Benign Dice:   {results['benign_only_benign_dice']:.4f}")
+        if 'malignant_only_malignant_iou' in results:
+            print(f"  Malignant IoU: {results['malignant_only_malignant_iou']:.4f}")
+        if 'malignant_only_malignant_dice' in results:
+            print(f"  Malignant Dice: {results['malignant_only_malignant_dice']:.4f}")
+        
+        print("="*70 + "\n")
+    
+    def _save_average_results(self, metrics_list: List[Dict], save_path: Path):
+        """計算並保存平均結果 - 列式格式（column format）"""
+        if not metrics_list:
+            return
+        
+        # 獲取所有可能的指標字段
+        all_possible_fields = set()
+        for metrics in metrics_list:
+            all_possible_fields.update(metrics.keys())
+        
+        benign_fields = sorted([k for k in all_possible_fields if k.startswith('benign_')])
+        malignant_fields = sorted([k for k in all_possible_fields if k.startswith('malignant_')])
+        
+        # 分離 benign 和 malignant 樣本
+        benign_samples = [m for m in metrics_list if m.get('tumor_type') == 'benign']
+        malignant_samples = [m for m in metrics_list if m.get('tumor_type') == 'malignant']
+        
+        # 構建結果字典
+        results = {}
+        
+        # Overall (所有樣本的平均 - 把所有種類都加起來平均)
+        results['overall_overall_accuracy'] = np.mean([m.get('overall_accuracy', 0) for m in metrics_list])
+        
+        # 整體平均：所有 benign 指標的平均（只計算 benign 樣本中有值的）
+        for key in benign_fields:
+            values = [m.get(key, 0) for m in benign_samples if isinstance(m.get(key), (int, float)) and m.get(key, 0) > 0]
+            if values:
+                results[f'overall_{key}'] = np.mean(values)
+        
+        # 整體平均：所有 malignant 指標的平均（只計算 malignant 樣本中有值的）
+        for key in malignant_fields:
+            values = [m.get(key, 0) for m in malignant_samples if isinstance(m.get(key), (int, float)) and m.get(key, 0) > 0]
+            if values:
+                results[f'overall_{key}'] = np.mean(values)
+        
+        # Benign Only (只計算 benign 樣本)
+        if benign_samples:
+            results['benign_only_overall_accuracy'] = np.mean([m.get('overall_accuracy', 0) for m in benign_samples])
+            for key in benign_fields:
+                values = [m.get(key, 0) for m in benign_samples if isinstance(m.get(key), (int, float))]
+                if values:
+                    results[f'benign_only_{key}'] = np.mean(values)
+        
+        # Malignant Only (只計算 malignant 樣本)
+        if malignant_samples:
+            results['malignant_only_overall_accuracy'] = np.mean([m.get('overall_accuracy', 0) for m in malignant_samples])
+            for key in malignant_fields:
+                values = [m.get(key, 0) for m in malignant_samples if isinstance(m.get(key), (int, float))]
+                if values:
+                    results[f'malignant_only_{key}'] = np.mean(values)
+        
+        # 保存為列式 CSV (一行數據，多列)
+        with open(save_path, 'w', newline='', encoding='utf-8') as f:
+            fieldnames = sorted(results.keys())
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerow(results)
+        
+        print(f"[INFO] Average results saved: {save_path}")
+        
+        # 詳細打印所有平均指標
+        self._print_average_results(results)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Ultrasound Tumor Segmentation Prediction")
+    parser = argparse.ArgumentParser(description="Ultrasound Tumor Segmentation Evaluation")
     parser.add_argument("--config", type=str, required=True, help="配置文件路徑")
     parser.add_argument("--checkpoint", type=str, required=True, help="模型權重路徑")
-    parser.add_argument("--input", type=str, required=True, help="輸入圖像或目錄路徑")
-    parser.add_argument("--output", type=str, default="./predictions", help="輸出目錄")
-    parser.add_argument("--tta", action="store_true", help="使用 Test Time Augmentation")
-    parser.add_argument("--alpha", type=float, default=0.4, help="遮罩透明度 (0-1)")
-    parser.add_argument("--gt_dir", type=str, help="真實標籤目錄（用於計算評估指標）")
+    parser.add_argument("--task_type", type=str, required=True, 
+                       choices=['multiclass', 'single_class', 'malignant_only', 'benign_only'],
+                       help="任務類型")
+    parser.add_argument("--test_dir", type=str, default="data/test", help="測試數據目錄")
+    parser.add_argument("--output_dir", type=str, default="results", help="輸出目錄（固定為 results）")
     
     args = parser.parse_args()
     
     # 檢查輸入
-    input_path = Path(args.input)
-    if not input_path.exists():
-        print(f"❌ 輸入路徑不存在: {args.input}")
+    if not Path(args.test_dir).exists():
+        print(f"[ERROR] Test directory does not exist: {args.test_dir}")
         return
     
-    # 創建預測器
-    predictor = UltrasoundPredictor(args.config, args.checkpoint, args.tta)
+    if not Path(args.checkpoint).exists():
+        print(f"[ERROR] Checkpoint does not exist: {args.checkpoint}")
+        return
     
-    if input_path.is_file():
-        # 單張圖像預測
-        print(f"🔍 預測單張圖像: {args.input}")
-        
-        try:
-            original_image, prediction, metrics = predictor.predict_single_image(args.input)
-            
-            # 創建輸出目錄
-            output_path = Path(args.output)
-            output_path.mkdir(parents=True, exist_ok=True)
-            
-            # 保存結果
-            base_name = input_path.stem
-            
-            # 詳細可視化
-            detailed_path = output_path / f"{base_name}_detailed.png"
-            predictor.create_detailed_visualization(original_image, prediction, metrics, str(detailed_path))
-            
-            # 簡單覆蓋
-            overlay = predictor.create_overlay_visualization(original_image, prediction, args.alpha)
-            overlay_bgr = cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR)
-            cv2.imwrite(str(output_path / f"{base_name}_overlay.png"), overlay_bgr)
-            
-            # 打印統計
-            print(f"\n📊 預測結果:")
-            print(f"   圖像尺寸: {metrics['image_size'][1]}×{metrics['image_size'][0]}")
-            for class_id in range(1, predictor.cfg.dataset.num_classes):
-                name = predictor.class_names[class_id]
-                percentage = metrics["class_percentages"][class_id]
-                pixels = metrics["class_pixels"][class_id]
-                print(f"   {name}: {pixels:,} pixels ({percentage:.2f}%)")
-            
-            print(f"\n✅ 結果已保存到: {output_path}")
-            
-        except Exception as e:
-            print(f"❌ 預測失敗: {e}")
+    # 創建評估器
+    evaluator = UltrasoundEvaluator(args.config, args.checkpoint, args.task_type)
     
-    elif input_path.is_dir():
-        # 批量預測
-        print(f"🔍 批量預測目錄: {args.input}")
-        if args.gt_dir:
-            print(f"📊 真實標籤目錄: {args.gt_dir}")
-        predictor.predict_batch(args.input, args.output, args.gt_dir)
-    
-    else:
-        print(f"❌ 無效的輸入路徑: {args.input}")
+    # 運行評估（輸出固定為 results 目錄）
+    evaluator.evaluate_all(args.test_dir, "results")
 
 
 if __name__ == "__main__":

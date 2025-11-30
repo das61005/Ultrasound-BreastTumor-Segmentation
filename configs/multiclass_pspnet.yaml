@@ -20,12 +20,12 @@ optim:
   scheduler: "cosine"
 
 model:
-  name: "unet"  # 可以使用 unet / pspnet / sam
+  name: "pspnet"  # 可以使用 unet / pspnet / sam
   encoder: "resnet50"
   pretrained: true
 
 logging:
-  experiment_name: "ultrasound_multiclass_unet_resnet50_with_focal_loss"
+  experiment_name: "ultrasound_multiclass_pspnet_resnet50"
   log_dir: "./logs"
   checkpoint_dir: "./checkpoints"
   early_stopping_patience: 20  # 增加 patience，給模型更多時間
