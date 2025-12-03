@@ -108,3 +108,7 @@ wandb/
 # 快取
 .cache/
 cache/
+
+# 允許 images 資料夾中的圖片用於 README
+!images/
+!images/*.png
