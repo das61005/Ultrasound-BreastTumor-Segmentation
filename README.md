@@ -32,7 +32,7 @@ A comprehensive deep learning project for semantic segmentation of ultrasound tu
 | 🥇 | **UNet** | **93.54%** | **95.55%** | 100 | ~1.5h | 4GB VRAM |
 | 🥈 | UNet + Focal | 93.08% | 95.08% | 100 | ~1.5h | 4GB VRAM |
 | 🥉 | PSPNet | 91.55% | 94.17% | 84 | ~2h | 6GB VRAM |
-| 4th | SAM | 91.06% | 94.06% | 133 | ~8h | 8GB+ VRAM |
+| 4th | SAM | 91.06% | 94.06% | 133 | ~18h | 8GB+ VRAM |
 
 *Estimated performance based on similar configurations
 
@@ -54,9 +54,9 @@ The following shows a comparison of prediction results from three models on the 
 
 | Model | Prediction Result |
 |-------|------------------|
-| **UNet** | ![UNet Prediction](results/ultrasound_multiclass_unet_resnet50_simple_aug/predict_images/benign11_comparison.png) |
-| **PSPNet** | ![PSPNet Prediction](results/ultrasound_multiclass_pspnet_resnet50/predict_images/benign11_comparison.png) |
-| **SAM** | ![SAM Prediction](results/ultrasound_multiclass_sam_vit_b_improved/predict_images/benign11_comparison.png) |
+| **UNet** | ![UNet Prediction](images/unet_malignant49.png) |
+| **PSPNet** | ![PSPNet Prediction](images/pspnet_malignant49.png) |
+| **SAM** | ![SAM Prediction](images/sam_malignant49.png) |
 
 **Note**: Each image shows from left to right: Original image, Ground Truth annotation, Model prediction result, and Overlay comparison between prediction and ground truth.
 
@@ -132,7 +132,7 @@ python train_multiclass.py --config configs/multiclass.yaml
 
 #### SAM Training (Research Purpose)
 ```bash
-# Basic SAM training (91.06% IoU, ~8 hours)
+# Basic SAM training (91.06% IoU, ~18 hours)
 python train_multiclass.py --config configs/multiclass_sam.yaml
 
 # Resume from checkpoint
@@ -487,7 +487,7 @@ All trained models are available in `checkpoints/`:
 | **UNet** | 100 | **93.54%** | **95.55%** | dice=1.2, ce=0.6, focal=0.4 | 4GB | ~1.5h |
 | UNet + Focal | 100 | 93.08% | 95.08% | dice=1.0, ce=0.8, focal=0.5 | 4GB | ~1.5h |
 | PSPNet | 84 | 91.55% | 94.17% | dice=0.8, ce=0.5, focal=0.3 | 6GB | ~2h |
-| SAM | 133 | 91.06% | 94.06% | dice=1.0, ce=0.8, focal=0.5 | 8GB+ | ~8h |
+| SAM | 133 | 91.06% | 94.06% | dice=1.0, ce=0.8, focal=0.5 | 8GB+ | ~18h |
 
 *Estimated values based on similar model configurations and dataset characteristics
 
@@ -540,7 +540,7 @@ See `requirements.txt` for complete dependencies.
    # 2. If satisfied, try PSPNet for higher accuracy (2h)  
    python train_multiclass.py --config configs/multiclass.yaml --model pspnet
    
-   # 3. For research, experiment with SAM (8h)
+   # 3. For research, experiment with SAM (18h)
    python train_multiclass.py --config configs/multiclass_sam.yaml
    ```
 
