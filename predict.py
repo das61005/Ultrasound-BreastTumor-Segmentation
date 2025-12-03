@@ -352,10 +352,9 @@ class UltrasoundEvaluator:
         metrics_text += f"Type: {tumor_type.capitalize()}\n"
         metrics_text += "-" * 30 + "\n\n"
         
-        # 根據腫瘤類型只顯示相關指標
+        # 根據腫瘤類型只顯示相關指標（不顯示標題）
         if tumor_type == 'benign':
             if 'benign_iou' in metrics:
-                metrics_text += "Benign Metrics:\n"
                 metrics_text += f"IoU:       {metrics['benign_iou']:.4f}\n"
                 metrics_text += f"Dice:      {metrics['benign_dice']:.4f}\n"
                 metrics_text += f"Precision: {metrics['benign_precision']:.4f}\n"
@@ -363,15 +362,11 @@ class UltrasoundEvaluator:
                 metrics_text += f"F1:        {metrics['benign_f1']:.4f}\n"
         elif tumor_type == 'malignant':
             if 'malignant_iou' in metrics:
-                metrics_text += "Malignant Metrics:\n"
                 metrics_text += f"IoU:       {metrics['malignant_iou']:.4f}\n"
                 metrics_text += f"Dice:      {metrics['malignant_dice']:.4f}\n"
                 metrics_text += f"Precision: {metrics['malignant_precision']:.4f}\n"
                 metrics_text += f"Recall:    {metrics['malignant_recall']:.4f}\n"
                 metrics_text += f"F1:        {metrics['malignant_f1']:.4f}\n"
-        
-        metrics_text += "\n" + "-" * 30 + "\n"
-        metrics_text += f"Overall Accuracy:\n{metrics['overall_accuracy']:.4f}"
         
         # 在右側軸上顯示文本
         metrics_ax.text(0.1, 0.95, metrics_text, transform=metrics_ax.transAxes,
@@ -398,7 +393,7 @@ class UltrasoundEvaluator:
             ], loc='upper right')
         
         plt.suptitle(f"Evaluation Results: {filename}", fontsize=16, y=0.99)
-        plt.tight_layout(rect=[0, 0, 0.92, 0.95])  # 右側留空間給指標，上留空間給標題
+        
         
         # 保存
         try:
@@ -589,8 +584,7 @@ class UltrasoundEvaluator:
             tumor_type = metrics.get('tumor_type', 'unknown')
             filtered_entry = {
                 'filename': metrics.get('filename', ''),
-                'tumor_type': tumor_type,
-                'overall_accuracy': metrics.get('overall_accuracy', 0.0)
+                'tumor_type': tumor_type
             }
             
             # 根據腫瘤類型添加相關指標
@@ -614,7 +608,7 @@ class UltrasoundEvaluator:
             filtered_metrics.append(filtered_entry)
         
         # 構建完整的 fieldnames 列表（保持順序）
-        fieldnames = ['filename', 'tumor_type', 'overall_accuracy']
+        fieldnames = ['filename', 'tumor_type']
         fieldnames.extend(benign_fields)
         fieldnames.extend(malignant_fields)
         
@@ -626,89 +620,49 @@ class UltrasoundEvaluator:
         print(f"[INFO] Detailed results saved: {save_path}")
     
     def _print_average_results(self, results: Dict):
-        """在終端詳細打印所有平均指標"""
+        """在終端詳細打印所有平均指標
+        只顯示：整體平均、benign 單獨、malignant 單獨的 precision, recall, iou, dice, f1
+        """
         print("\n" + "="*70)
         print("AVERAGE RESULTS - 平均評估結果")
         print("="*70)
         
-        # Overall 指標
+        # Overall 指標（整體平均）
         print("\n[OVERALL - 整體平均]")
         print("-" * 70)
-        if 'overall_overall_accuracy' in results:
-            print(f"  Overall Accuracy:        {results['overall_overall_accuracy']:.4f}")
-        
-        # Overall Benign 指標
-        benign_overall_keys = [k for k in results.keys() if k.startswith('overall_benign_')]
-        if benign_overall_keys:
-            print(f"\n  Benign Metrics (Overall):")
-            for key in sorted(benign_overall_keys):
-                metric_name = key.replace('overall_benign_', '').upper()
-                print(f"    {metric_name:20s}: {results[key]:.4f}")
-        
-        # Overall Malignant 指標
-        malignant_overall_keys = [k for k in results.keys() if k.startswith('overall_malignant_')]
-        if malignant_overall_keys:
-            print(f"\n  Malignant Metrics (Overall):")
-            for key in sorted(malignant_overall_keys):
-                metric_name = key.replace('overall_malignant_', '').upper()
-                print(f"    {metric_name:20s}: {results[key]:.4f}")
+        metric_order = ['precision', 'recall', 'iou', 'dice', 'f1']
+        for metric in metric_order:
+            key = f'overall_{metric}'
+            if key in results:
+                print(f"  {metric.upper():20s}: {results[key]:.4f}")
         
         # Benign Only 指標
-        benign_only_keys = [k for k in results.keys() if k.startswith('benign_only_')]
-        if benign_only_keys:
-            print(f"\n[BENIGN ONLY - 僅良性樣本]")
-            print("-" * 70)
-            for key in sorted(benign_only_keys):
-                if key == 'benign_only_overall_accuracy':
-                    print(f"  Overall Accuracy:        {results[key]:.4f}")
-                else:
-                    metric_name = key.replace('benign_only_benign_', '').upper()
-                    if 'benign_' in metric_name:
-                        metric_name = metric_name.replace('BENIGN_', '')
-                    print(f"  {metric_name:20s}: {results[key]:.4f}")
+        print(f"\n[BENIGN ONLY - 僅良性樣本]")
+        print("-" * 70)
+        for metric in metric_order:
+            key = f'benign_only_benign_{metric}'
+            if key in results:
+                print(f"  {metric.upper():20s}: {results[key]:.4f}")
         
         # Malignant Only 指標
-        malignant_only_keys = [k for k in results.keys() if k.startswith('malignant_only_')]
-        if malignant_only_keys:
-            print(f"\n[MALIGNANT ONLY - 僅惡性樣本]")
-            print("-" * 70)
-            for key in sorted(malignant_only_keys):
-                if key == 'malignant_only_overall_accuracy':
-                    print(f"  Overall Accuracy:        {results[key]:.4f}")
-                else:
-                    metric_name = key.replace('malignant_only_malignant_', '').upper()
-                    if 'malignant_' in metric_name:
-                        metric_name = metric_name.replace('MALIGNANT_', '')
-                    print(f"  {metric_name:20s}: {results[key]:.4f}")
-        
-        # 重點指標總結
-        print("\n" + "="*70)
-        print("KEY METRICS SUMMARY - 重點指標總結")
-        print("="*70)
-        
-        if 'benign_only_benign_iou' in results:
-            print(f"  Benign IoU:    {results['benign_only_benign_iou']:.4f}")
-        if 'benign_only_benign_dice' in results:
-            print(f"  Benign Dice:   {results['benign_only_benign_dice']:.4f}")
-        if 'malignant_only_malignant_iou' in results:
-            print(f"  Malignant IoU: {results['malignant_only_malignant_iou']:.4f}")
-        if 'malignant_only_malignant_dice' in results:
-            print(f"  Malignant Dice: {results['malignant_only_malignant_dice']:.4f}")
+        print(f"\n[MALIGNANT ONLY - 僅惡性樣本]")
+        print("-" * 70)
+        for metric in metric_order:
+            key = f'malignant_only_malignant_{metric}'
+            if key in results:
+                print(f"  {metric.upper():20s}: {results[key]:.4f}")
         
         print("="*70 + "\n")
     
     def _save_average_results(self, metrics_list: List[Dict], save_path: Path):
-        """計算並保存平均結果 - 列式格式（column format）"""
+        """計算並保存平均結果 - 列式格式（column format）
+        只保留：整體平均、benign 單獨、malignant 單獨的 precision, recall, iou, dice, f1
+        """
         if not metrics_list:
             return
         
-        # 獲取所有可能的指標字段
-        all_possible_fields = set()
-        for metrics in metrics_list:
-            all_possible_fields.update(metrics.keys())
-        
-        benign_fields = sorted([k for k in all_possible_fields if k.startswith('benign_')])
-        malignant_fields = sorted([k for k in all_possible_fields if k.startswith('malignant_')])
+        # 只保留需要的指標：precision, recall, iou, dice, f1
+        target_metrics = ['precision', 'recall', 'iou', 'dice', 'f1']
         
         # 分離 benign 和 malignant 樣本
         benign_samples = [m for m in metrics_list if m.get('tumor_type') == 'benign']
@@ -717,36 +671,46 @@ class UltrasoundEvaluator:
         # 構建結果字典
         results = {}
         
-        # Overall (所有樣本的平均 - 把所有種類都加起來平均)
-        results['overall_overall_accuracy'] = np.mean([m.get('overall_accuracy', 0) for m in metrics_list])
-        
-        # 整體平均：所有 benign 指標的平均（只計算 benign 樣本中有值的）
-        for key in benign_fields:
-            values = [m.get(key, 0) for m in benign_samples if isinstance(m.get(key), (int, float)) and m.get(key, 0) > 0]
-            if values:
-                results[f'overall_{key}'] = np.mean(values)
-        
-        # 整體平均：所有 malignant 指標的平均（只計算 malignant 樣本中有值的）
-        for key in malignant_fields:
-            values = [m.get(key, 0) for m in malignant_samples if isinstance(m.get(key), (int, float)) and m.get(key, 0) > 0]
-            if values:
-                results[f'overall_{key}'] = np.mean(values)
+        # Overall (整體平均) - 所有樣本的平均
+        # 計算整體的 precision, recall, iou, dice, f1
+        # 把所有數據的指標值記錄下來並除以數據個數
+        for metric in target_metrics:
+            # 收集每張圖像的指標值（根據圖像類型取對應的指標）
+            all_values = []
+            
+            for m in metrics_list:
+                tumor_type = m.get('tumor_type', '')
+                
+                # 根據圖像類型，取對應的指標值
+                # benign 圖像取 benign_xxx，malignant 圖像取 malignant_xxx
+                if tumor_type == 'benign':
+                    value = m.get(f'benign_{metric}', None)
+                    if value is not None and isinstance(value, (int, float)) and not np.isnan(value):
+                        all_values.append(value)
+                elif tumor_type == 'malignant':
+                    value = m.get(f'malignant_{metric}', None)
+                    if value is not None and isinstance(value, (int, float)) and not np.isnan(value):
+                        all_values.append(value)
+            
+            # 整體平均：所有圖像指標值的平均（除以數據個數）
+            if all_values:
+                results[f'overall_{metric}'] = np.mean(all_values)
         
         # Benign Only (只計算 benign 樣本)
         if benign_samples:
-            results['benign_only_overall_accuracy'] = np.mean([m.get('overall_accuracy', 0) for m in benign_samples])
-            for key in benign_fields:
-                values = [m.get(key, 0) for m in benign_samples if isinstance(m.get(key), (int, float))]
+            for metric in target_metrics:
+                values = [m.get(f'benign_{metric}', 0) for m in benign_samples 
+                         if isinstance(m.get(f'benign_{metric}', 0), (int, float))]
                 if values:
-                    results[f'benign_only_{key}'] = np.mean(values)
+                    results[f'benign_only_benign_{metric}'] = np.mean(values)
         
         # Malignant Only (只計算 malignant 樣本)
         if malignant_samples:
-            results['malignant_only_overall_accuracy'] = np.mean([m.get('overall_accuracy', 0) for m in malignant_samples])
-            for key in malignant_fields:
-                values = [m.get(key, 0) for m in malignant_samples if isinstance(m.get(key), (int, float))]
+            for metric in target_metrics:
+                values = [m.get(f'malignant_{metric}', 0) for m in malignant_samples 
+                         if isinstance(m.get(f'malignant_{metric}', 0), (int, float))]
                 if values:
-                    results[f'malignant_only_{key}'] = np.mean(values)
+                    results[f'malignant_only_malignant_{metric}'] = np.mean(values)
         
         # 保存為列式 CSV (一行數據，多列)
         with open(save_path, 'w', newline='', encoding='utf-8') as f:

@@ -1,0 +1,40 @@
+dataset:
+  train_dir: "./data/train"
+  val_dir: "./data/validation"
+  tumor_type: "mixed"  # 多類別會自動使用 benign 和 malignant
+  num_classes: 3  # 背景(0)、良性(1)、惡性(2)
+  mask_format: "grayscale"
+
+augmentations:
+  input_size: [512, 512]
+  horizontal_flip_p: 0.5
+  rotation_limit: 20
+  extra_rotations: 2
+
+optim:
+  epochs: 100
+  batch_size: 8
+  val_batch_size: 1
+  learning_rate: 1e-4
+  weight_decay: 1e-4
+  scheduler: "cosine"
+
+model:
+  name: "unet"  # 可以使用 unet / pspnet / sam
+  encoder: "resnet50"
+  pretrained: true
+
+logging:
+  experiment_name: "ultrasound_multiclass_unet_resnet50"
+  log_dir: "./logs"
+  checkpoint_dir: "./checkpoints"
+  early_stopping_patience: 20  # 增加 patience，給模型更多時間
+  early_stopping_delta: 0.001  # 增加 delta，避免過於敏感（從 1e-4 改為 1e-3）
+
+loss:
+  dice_weight: 0.8  # Dice loss 權重（降低以控制總損失）
+  ce_weight: 0.5  # Cross-entropy 權重（降低）
+  focal_weight: 0.3  # Focal loss 權重（用於關注難樣本）
+  focal_gamma: 2.0
+  label_smoothing: 0.1  # Label smoothing 提高泛化
+

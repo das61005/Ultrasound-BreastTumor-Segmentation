@@ -1,0 +1,43 @@
+dataset:
+  train_dir: "./data/train"
+  val_dir: "./data/validation"
+  tumor_type: "mixed"
+  num_classes: 3
+  mask_format: "grayscale"
+
+augmentations:
+  input_size: [512, 512]
+  normalize: true
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  use_simple_augmentation: true  # 启用简化增强：原始+左右翻转+7.5度+15度+(-7.5度)，总共5倍数据量
+
+optim:
+  epochs: 150
+  batch_size: 8  # 恢复到原始值（如果要用 batch_size=12，需要 learning_rate=3e-4）
+  val_batch_size: 2
+  learning_rate: 2e-4  # 恢复到原始学习率（这是关键！）
+  weight_decay: 1e-4
+  scheduler: "cosine"
+  cosine_t_max: 150
+
+model:
+  name: "unet"
+  encoder: "resnet50"
+  pretrained: true
+  decoder_channels: [256, 128, 64, 32, 16]
+
+logging:
+  experiment_name: "ultrasound_multiclass_unet_resnet50_simple_aug"
+  log_dir: "./logs"
+  checkpoint_dir: "./checkpoints"
+  early_stopping_patience: 35  # 稍微增加，给模型更多时间
+  early_stopping_delta: 0.001  # 恢复到原始值
+
+loss:
+  dice_weight: 1.5  # 恢复到原始值（Dice Loss 对分割很重要！）
+  ce_weight: 0.5
+  focal_weight: 0.5
+  focal_gamma: 2.5  # 恢复到原始值
+  label_smoothing: 0.05  # 恢复到原始值（0.08 过度平滑了）
+
