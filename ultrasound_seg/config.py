@@ -41,6 +41,7 @@ class AugmentationConfig:
     rotation_limit: int = 15
     color_jitter: float = 0.0
     extra_rotations: int = 0
+    use_simple_augmentation: bool = False  # 使用简化增强：原始+左右翻转+7.5度+15度+(-7.5度)，总共5倍数据
 
 
 @dataclass

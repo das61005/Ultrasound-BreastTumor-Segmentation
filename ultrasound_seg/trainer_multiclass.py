@@ -10,6 +10,7 @@ from .data import (
     build_extra_transforms,
     build_transforms,
 )
+from .data.transforms import build_simple_extra_transforms
 
 
 class MultiClassSegmentationTrainer(SegmentationTrainer):
@@ -103,9 +104,15 @@ class MultiClassSegmentationTrainer(SegmentationTrainer):
             num_classes=self.cfg.dataset.num_classes,
         )
 
-        extras = build_extra_transforms(self.cfg.augmentations)
-        if extras:
-            train_dataset = MultiAugmentedMultiClassDataset(train_dataset, extras)
+        # 根据配置选择使用简化增强还是原始增强
+        if self.cfg.augmentations.use_simple_augmentation:
+            extras = build_simple_extra_transforms(self.cfg.augmentations)
+            if extras:
+                train_dataset = MultiAugmentedMultiClassDataset(train_dataset, extras)
+        else:
+            extras = build_extra_transforms(self.cfg.augmentations)
+            if extras:
+                train_dataset = MultiAugmentedMultiClassDataset(train_dataset, extras)
 
         val_dataset = MultiClassUltrasoundSegDataset(
             base_dir=base_dir,
