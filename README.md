@@ -36,9 +36,9 @@ A comprehensive deep learning project for semantic segmentation of ultrasound tu
 
 *Estimated performance based on similar configurations
 
-### 📈 Test Set Performance (實際測試集結果)
+### 📈 Test Set Performance (Actual Test Results)
 
-以下是三個多類別模型在測試集上的實際表現：
+The following shows the actual performance of three multiclass models on the test set:
 
 | Model | Overall IoU | Overall Dice | Precision | Recall | Benign IoU | Malignant IoU |
 |-------|-------------|--------------|-----------|--------|------------|---------------|
@@ -46,9 +46,9 @@ A comprehensive deep learning project for semantic segmentation of ultrasound tu
 | 🥈 **PSPNet** | **86.32%** | **91.02%** | **91.87%** | **91.23%** | 87.19% | 84.49% |
 | 🥉 **SAM** (ViT-B Improved) | **83.71%** | **88.85%** | **89.53%** | **89.54%** | 85.18% | 80.58% |
 
-### 🖼️ 視覺化比較範例
+### 🖼️ Visualization Comparison Examples
 
-以下是三個模型對同一張測試圖片的預測結果比較：
+The following shows a comparison of prediction results from three models on the same test image:
 
 #### Benign Tumor Example (benign11)
 
@@ -58,7 +58,7 @@ A comprehensive deep learning project for semantic segmentation of ultrasound tu
 | **PSPNet** | ![PSPNet Prediction](results/ultrasound_multiclass_pspnet_resnet50/predict_images/benign11_comparison.png) |
 | **SAM** | ![SAM Prediction](results/ultrasound_multiclass_sam_vit_b_improved/predict_images/benign11_comparison.png) |
 
-**說明**：每張圖片從左到右分別顯示：原始圖像、真實標註（Ground Truth）、模型預測結果、預測與真實的疊加比較。
+**Note**: Each image shows from left to right: Original image, Ground Truth annotation, Model prediction result, and Overlay comparison between prediction and ground truth.
 
 ## 🚀 Quick Start
 
