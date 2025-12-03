@@ -36,6 +36,30 @@ A comprehensive deep learning project for semantic segmentation of ultrasound tu
 
 *Estimated performance based on similar configurations
 
+### 📈 Test Set Performance (實際測試集結果)
+
+以下是三個多類別模型在測試集上的實際表現：
+
+| Model | Overall IoU | Overall Dice | Precision | Recall | Benign IoU | Malignant IoU |
+|-------|-------------|--------------|-----------|--------|------------|---------------|
+| 🥇 **UNet** (Simple Aug) | **89.95%** | **93.34%** | **94.72%** | **92.93%** | 90.52% | 88.72% |
+| 🥈 **PSPNet** | **86.32%** | **91.02%** | **91.87%** | **91.23%** | 87.19% | 84.49% |
+| 🥉 **SAM** (ViT-B Improved) | **83.71%** | **88.85%** | **89.53%** | **89.54%** | 85.18% | 80.58% |
+
+### 🖼️ 視覺化比較範例
+
+以下是三個模型對同一張測試圖片的預測結果比較：
+
+#### Benign Tumor Example (benign11)
+
+| Model | Prediction Result |
+|-------|------------------|
+| **UNet** | ![UNet Prediction](results/ultrasound_multiclass_unet_resnet50_simple_aug/predict_images/benign11_comparison.png) |
+| **PSPNet** | ![PSPNet Prediction](results/ultrasound_multiclass_pspnet_resnet50/predict_images/benign11_comparison.png) |
+| **SAM** | ![SAM Prediction](results/ultrasound_multiclass_sam_vit_b_improved/predict_images/benign11_comparison.png) |
+
+**說明**：每張圖片從左到右分別顯示：原始圖像、真實標註（Ground Truth）、模型預測結果、預測與真實的疊加比較。
+
 ## 🚀 Quick Start
 
 ### 1. Environment Setup
